@@ -45,3 +45,13 @@ npm run build
 Configure `BOOTSTRAP_TOKEN` como segredo de ambiente no provedor. Nunca adicione senhas, tokens, arquivos de produção, banco local ou backups ao repositório. Após o cadastro inicial, as rotas de configuração e importação inicial são bloqueadas automaticamente.
 
 Os testes cobrem migração inicial, criação simultânea do primeiro administrador, isolamento de contas, relatórios consolidados, duplicidade de O.S entre técnicos, permissões administrativas, versões concorrentes, exclusões, troca de senha, revogação de sessões e limite de tentativas de login.
+
+## Hospedagem na Netlify
+
+A Netlify publica as telas de `public/` e encaminha `/api/*` ao servidor de produção existente. Os usuários continuam usando suas contas atuais. O banco D1, o armazenamento R2 e a rotina de backup diário permanecem no servidor atual, que precisa continuar ativo. Rascunhos pendentes de sincronização ficam no navegador do domínio onde foram criados.
+
+1. Importe o repositório Git na Netlify e publique pela branch que contém o `netlify.toml`. A configuração já aponta para `public/` e inclui a função da API. Mantenha o comando de build em branco. O `npm run build` é destinado à hospedagem do Worker.
+2. Em **Project configuration → Environment variables**, cadastre `PRODUCTION_API_ORIGIN` para o contexto **Production**, disponível para **Functions**. Use a origem HTTPS do servidor existente, sem caminho: `https://controle-producao-equipe-103.wiggly-dace-3138.chatgpt.site`. Publique novamente se adicionar a variável após o primeiro deploy.
+3. Abra `/api/health` no novo domínio e confirme `{"ok":true}`. Depois abra a página inicial, entre com uma conta existente e confira o painel. O primeiro acesso pelo novo domínio requer novo login.
+
+Use a integração com Git ou a CLI da Netlify para publicar as telas e a função juntas. O envio manual somente da pasta `public/` publica apenas os arquivos estáticos.

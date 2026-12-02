@@ -277,6 +277,48 @@ test('admin roles, resets, deactivation and logout invalidate access', async () 
  await f.request('/api/auth/logout',{},admin.cookie);assert.equal((await f.request('/api/users',undefined,admin.cookie)).status,401);
  f.env.DB.close();
 });
+test('administrators can create technicians with just a login and edit that login without losing production', async t => {
+ const f = fixture();
+ t.after(() => f.env.DB.close());
+ const admin = await f.setup();
+ const create = details => f.request('/api/users', { password, role: 'user', ...details }, admin.cookie);
+ const login = username => f.request('/api/auth/login', { username, password });
+ const changeLogin = (id, username, cookie = admin.cookie) => f.request(`/api/users/${id}/login`, { username }, cookie, 'PATCH');
+
+ const created = await create({ username: '  Tecnico.Novo  ' });
+ assert.equal(created.status, 201);
+ const technician = created.data.user;
+ assert.equal(technician.name, 'tecnico.novo');
+ assert.equal(technician.username, 'tecnico.novo');
+ const existing = await create({ username: 'ocupado', name: 'Nome anterior' });
+ assert.equal(existing.status, 201);
+ assert.equal((await create({ username: 'semnome', role: 'admin' })).status, 400);
+
+ const session = await login(technician.username);
+ const record = { os: 'OS-A', modelo: 'L3250', data: '2026-11-10', status: 'aprovada' };
+ assert.equal((await f.request('/api/data', { records: [record], archivedRecords: [], revision: 0 }, session.cookie)).status, 200);
+ assert.equal((await changeLogin(technician.id, 'sem.permissao', session.cookie)).status, 403);
+ assert.equal((await changeLogin(admin.data.user.id, 'apenas.tecnicos')).status, 400);
+ assert.equal((await changeLogin(technician.id, 'login inválido')).status, 400);
+ assert.equal((await changeLogin(technician.id, 'OCUPADO')).status, 409);
+ const beforeEdit = await f.request('/api/data', undefined, session.cookie);
+ assert.equal(beforeEdit.status, 200);
+ assert.equal(beforeEdit.data.tecnico, 'tecnico.novo');
+ assert.equal(beforeEdit.data.revision, 1);
+
+ assert.equal((await changeLogin(technician.id, '  Tecnico.Atualizado  ')).status, 200);
+ assert.equal((await login(technician.username)).status, 401);
+ assert.equal((await f.request('/api/auth/me', undefined, session.cookie)).status, 401);
+ const newSession = await login('tecnico.atualizado');
+ assert.equal(newSession.status, 200);
+ assert.equal(newSession.data.user.id, technician.id);
+ const production = await f.request('/api/data', undefined, newSession.cookie);
+ assert.equal(production.data.tecnico, 'tecnico.atualizado');
+ assert.equal(production.data.records[0].os, 'OS-A');
+
+ assert.equal((await changeLogin(existing.data.user.id, 'novo.login')).status, 200);
+ assert.equal((await login('novo.login')).data.user.name, 'Nome anterior');
+});
 test('login rejects bad credentials and rate limits repeated attempts', async () => {
  const f=fixture();await f.setup();
  for(let i=0;i<10;i++)assert.equal((await f.request('/api/auth/login',{username:'flavio',password:'bad'})).status,401);

@@ -5,4 +5,5 @@ outputs/
 .env*
 .dev.vars*
 .sites-runtime/
+.netlify/
 !.env.example

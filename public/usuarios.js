@@ -22,22 +22,53 @@ function resetPassword(user) {
  dialog.querySelector('form').onsubmit = async e => { e.preventDefault(); const btn = dialog.querySelector('[type=submit]'); btn.disabled = true; try { await App.api('/api/users/' + encodeURIComponent(user.id), { method: 'PATCH', body: JSON.stringify({ password: new FormData(e.target).get('password') }) }); dialog.close(); message.textContent = 'Senha redefinida.'; } catch(error) { dialog.querySelector('.message').textContent = error.message; } finally { btn.disabled = false; } };
  document.body.append(dialog); dialog.showModal();
 }
-async function renameUser(user) {
- if (App.user?.role !== 'admin' || user.role !== 'user') return;
- const name = prompt(`Novo nome para ${user.name}:`, user.name);
- if (name === null || !name.trim() || name.trim() === user.name) return;
- try {
-  await App.api('/api/users/' + encodeURIComponent(user.id), { method: 'PATCH', body: JSON.stringify({ name: name.trim() }) });
-  if (user.id === App.user.id) location.reload();
-  else { await load(); message.className = 'message success'; message.textContent = 'Nome do usuário atualizado.'; }
- } catch(error) { message.className = 'message error'; message.textContent = error.message; }
+function editTechnicianLogin(user) {
+ const dialog = document.createElement('dialog');
+ dialog.setAttribute('aria-labelledby', 'editTechnicianLoginTitle');
+ dialog.innerHTML = '<form><h2 id="editTechnicianLoginTitle">Editar login do técnico</h2><label>Novo login<input name="username" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="3" maxlength="80" required autofocus></label><div class="message error" role="alert"></div><div class="dialog-actions"><button type="button" class="secondary">Cancelar</button><button type="submit">Salvar login</button></div></form>';
+ const form = dialog.querySelector('form');
+ const input = form.elements.username;
+ const cancel = form.querySelector('[type=button]');
+ const save = form.querySelector('[type=submit]');
+ const errorMessage = dialog.querySelector('.message');
+ input.value = user.username;
+ cancel.onclick = () => dialog.close();
+ dialog.onclose = () => dialog.remove();
+ dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
+ form.onsubmit = async event => {
+  event.preventDefault();
+  const username = input.value.trim().toLowerCase();
+  if (username === user.username) { dialog.close(); return; }
+  errorMessage.textContent = '';
+  save.disabled = cancel.disabled = true;
+  try {
+   await App.api('/api/users/' + encodeURIComponent(user.id) + '/login', { method: 'PATCH', body: JSON.stringify({ username }) });
+  } catch (error) {
+   errorMessage.textContent = error.message;
+   save.disabled = cancel.disabled = false;
+   return;
+  }
+  dialog.close();
+  await refreshAfterAccountChange(`Login do técnico atualizado para ${username}.`);
+ };
+ document.body.append(dialog);
+ dialog.showModal();
+ input.select();
+}
+async function refreshAfterAccountChange(success) {
+ message.className = 'message success';
+ message.textContent = success;
+ try { await load(); }
+ catch { App.status('Não foi possível atualizar a lista. Recarregue a página.', true); }
 }
 async function deleteUser(user, button) {
- if (!confirm(`Excluir ${user.name}? O acesso e os dados de produção e O.S. recusadas desta conta serão removidos. Um backup será feito antes da exclusão.`)) return;
+ const technician = user.role === 'user';
+ const account = technician ? 'técnico' : 'usuário';
+ if (!confirm(`Excluir ${account} ${user.name}? O acesso e os dados de produção e O.S. recusadas desta conta serão removidos. Um backup será feito antes da exclusão.`)) return;
  button.disabled = true;
  try {
   await App.api('/api/users/' + encodeURIComponent(user.id), { method: 'DELETE' });
-  await load(); message.className = 'message success'; message.textContent = `Usuário ${user.name} excluído.`;
+  await refreshAfterAccountChange(technician ? `Técnico ${user.name} excluído.` : `Usuário ${user.name} excluído.`);
  } catch(error) { message.className = 'message error'; message.textContent = error.message; }
  finally { button.disabled = false; }
 }
@@ -67,17 +98,31 @@ async function load() {
  const body = document.getElementById('usersBody'); body.replaceChildren();
  for (const u of users) {
   const row = document.createElement('tr');
-  for (const value of [u.name + ' (' + u.username + ')', roleLabels[u.role], u.active ? 'Ativo' : 'Inativo', u.total, u.refusedTotal]) { const cell = document.createElement('td'); cell.textContent = value; row.append(cell); }
-  const actions = document.createElement('td'); const box = document.createElement('div'); box.className = 'actions';
+  const account = u.name === u.username ? u.username : `${u.name} (${u.username})`;
+  for (const value of [account, roleLabels[u.role], u.active ? 'Ativo' : 'Inativo', u.total, u.refusedTotal]) { const cell = document.createElement('td'); cell.textContent = value; row.append(cell); }
+  const actions = document.createElement('td');
+  const box = document.createElement('div');
+  box.id = `user-actions-${u.id}`;
+  box.className = 'user-actions-menu';
+  box.setAttribute('popover', 'auto');
+  box.addEventListener('click', event => {
+   if (event.target.closest('a, button')) box.hidePopover();
+  }, { capture: true });
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'secondary user-actions-trigger';
+  trigger.textContent = '⋯';
+  trigger.setAttribute('aria-label', `Ações de ${account}`);
+  trigger.setAttribute('popovertarget', box.id);
   if (u.role !== 'refused') {
    const report = document.createElement('a'); report.className = 'button secondary'; report.textContent = 'Ver produção'; report.href = '/relatorio-producao.html?userId=' + encodeURIComponent(u.id); box.append(report);
   }
   const reset = document.createElement('button'); reset.className = 'secondary'; reset.textContent = 'Redefinir senha'; reset.onclick = () => resetPassword(u); box.append(reset);
   if (App.user?.role === 'admin' && u.role === 'user') {
-   const rename = document.createElement('button'); rename.className = 'secondary'; rename.textContent = 'Editar nome'; rename.onclick = () => renameUser(u); box.append(rename);
+   const editLogin = document.createElement('button'); editLogin.className = 'secondary'; editLogin.textContent = 'Editar login'; editLogin.onclick = () => editTechnicianLogin(u); box.append(editLogin);
   }
   if (u.id !== App.user.id) {
-   const remove = document.createElement('button'); remove.className = 'secondary'; remove.textContent = 'Excluir usuário'; remove.onclick = () => deleteUser(u, remove); box.append(remove);
+   const remove = document.createElement('button'); remove.className = 'secondary'; remove.textContent = u.role === 'user' ? 'Excluir técnico' : 'Excluir usuário'; remove.onclick = () => deleteUser(u, remove); box.append(remove);
    const roleActions = { user: 'Tornar técnico', admin: 'Tornar administrador', refused: 'Permitir cadastro de recusadas' };
    for (const [role, label] of Object.entries(roleActions)) {
     if (role === u.role) continue;
@@ -87,7 +132,7 @@ async function load() {
    }
    const toggle = document.createElement('button'); toggle.className = 'secondary'; toggle.textContent = u.active ? 'Desativar' : 'Reativar'; toggle.onclick = () => { if (confirm(`${u.active ? 'Desativar' : 'Reativar'} o acesso de ${u.name}? Os dados serão preservados.`)) action(u, { active: !u.active }); }; box.append(toggle);
   }
-  actions.append(box); row.append(actions); body.append(row);
+  actions.append(trigger, box); row.append(actions); body.append(row);
  }
 }
 try {
@@ -97,9 +142,33 @@ try {
  App.status(e.message, true);
  document.getElementById('monthlyBudgetsStatus').textContent = 'Não foi possível carregar os orçamentos.';
 }
-document.getElementById('createUser').onsubmit = async e => {
- e.preventDefault(); const btn = e.target.querySelector('[type=submit]'), msg = document.getElementById('createMessage'); btn.disabled = true; msg.textContent = '';
- try { const { user } = await App.api('/api/users', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target))) }); e.target.reset(); msg.className = 'message success'; msg.textContent = `${user.name} cadastrado com o perfil ${roleLabels[user.role]}.`; await load(); } catch(error) { msg.className = 'message error'; msg.textContent = error.message; } finally { btn.disabled = false; }
+const createUser = document.getElementById('createUser');
+const createNameField = document.getElementById('createNameField');
+function updateCreateNameField() {
+ const isTechnician = createUser.elements.role.value === 'user';
+ createNameField.hidden = isTechnician;
+ createUser.elements.name.disabled = isTechnician;
+}
+createUser.elements.role.addEventListener('change', updateCreateNameField);
+updateCreateNameField();
+createUser.onsubmit = async event => {
+ event.preventDefault();
+ const button = createUser.querySelector('[type=submit]');
+ const status = document.getElementById('createMessage');
+ const details = Object.fromEntries(new FormData(createUser));
+ button.disabled = true;
+ status.textContent = '';
+ try {
+  const { user } = await App.api('/api/users', { method: 'POST', body: JSON.stringify(details) });
+  createUser.reset();
+  updateCreateNameField();
+  status.className = 'message success';
+  status.textContent = `${user.name} cadastrado com o perfil ${roleLabels[user.role]}.`;
+  await load();
+ } catch (error) {
+  status.className = 'message error';
+  status.textContent = error.message;
+ } finally { button.disabled = false; }
 };
 document.getElementById('refreshProductionRanking').onclick = async event => {
  const button = event.currentTarget; button.disabled = true;

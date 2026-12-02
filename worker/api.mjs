@@ -33,11 +33,15 @@ async function passwordHash(password, salt = random()) {
   const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(salt), iterations: 100000 }, key, 256);
   return `pbkdf2-sha256$100000$${salt}$${Array.from(new Uint8Array(bits), b => b.toString(16).padStart(2, '0')).join('')}`;
 }
-function credentials(body) {
-  const username = String(body.username || '').trim().toLowerCase();
-  const name = String(body.name || '').trim();
-  const password = String(body.password || '');
+function normalizeUsername(value) {
+  const username = String(value || '').trim().toLowerCase();
   if (!/^[a-z0-9._@-]{3,80}$/.test(username)) fail(400, 'Login deve ter de 3 a 80 caracteres: letras, números, ponto, @, hífen ou sublinhado.');
+  return username;
+}
+function credentials(body, { defaultNameToUsername = false } = {}) {
+  const username = normalizeUsername(body.username);
+  const name = defaultNameToUsername && body.name === undefined ? username : String(body.name || '').trim();
+  const password = String(body.password || '');
   if (!name || name.length > 100) fail(400, 'Informe um nome de até 100 caracteres.');
   if (password.length < 1 || password.length > 8) fail(400, 'Informe uma senha de até 8 caracteres.');
   return { username, name, password };
@@ -272,6 +276,33 @@ async function setupAccess(body, env) {
   if (!env.BOOTSTRAP_TOKEN || !equal(String(body.token || ''), env.BOOTSTRAP_TOKEN)) fail(403, 'Link de configuração inválido.');
   if (await env.DB.prepare('SELECT id FROM users LIMIT 1').first()) fail(409, 'Administrador inicial já cadastrado. Faça login.');
 }
+async function editTechnicianLogin(request, env, id) {
+  const db = env.DB;
+  const body = await bodyOf(request);
+  const target = await db.prepare('SELECT username, role FROM users WHERE id = ?').bind(id).first();
+  if (!target) fail(404, 'Usuário não encontrado.');
+  if (target.role !== 'user') fail(400, 'A edição de login é exclusiva de contas de técnicos.');
+  const username = normalizeUsername(body.username);
+  if (username === target.username) return json({ ok: true });
+
+  await backupBeforeChange(env);
+  const currentTechnician = "SELECT id FROM users WHERE id = ? AND role = 'user' AND username = ?";
+  const currentAccount = [id, target.username];
+  try {
+    const [, , update] = await db.batch([
+      db.prepare(`UPDATE user_data SET payload = json_set(payload, '$.tecnico', ?), revision = revision + 1, updated_at = ?
+        WHERE user_id IN (${currentTechnician} AND name = username)`).bind(username, now(), ...currentAccount),
+      db.prepare(`DELETE FROM sessions WHERE user_id IN (${currentTechnician})`).bind(...currentAccount),
+      db.prepare(`UPDATE users SET username = ?, name = CASE WHEN name = username THEN ? ELSE name END
+        WHERE id IN (${currentTechnician})`).bind(username, username, ...currentAccount)
+    ]);
+    if (!update.meta.changes) fail(409, 'A conta foi alterada. Atualize a lista e tente novamente.');
+  } catch (error) {
+    if (/UNIQUE/i.test(error.message)) fail(409, 'Esse login já está cadastrado.');
+    throw error;
+  }
+  return json({ ok: true, backup: await backupAfterChange(env) });
+}
 export async function handleApi(request, env) {
   try {
     const { pathname, searchParams } = new URL(request.url), db = env.DB;
@@ -402,6 +433,8 @@ export async function handleApi(request, env) {
     }
     if (pathname === '/api/users' || pathname.startsWith('/api/users/')) {
       if (user.role !== 'admin') fail(403, 'Acesso permitido apenas a administradores.');
+      const loginRoute = pathname.match(/^\/api\/users\/([^/]+)\/login$/);
+      if (loginRoute && request.method === 'PATCH') return await editTechnicianLogin(request, env, decodeURIComponent(loginRoute[1]));
       if (pathname === '/api/users' && request.method === 'GET') {
         const rows = await db.prepare(`SELECT u.id, u.username, u.name, u.role, u.active,
           COALESCE(json_array_length(d.payload, '$.archivedRecords'), 0) AS total,
@@ -416,8 +449,9 @@ export async function handleApi(request, env) {
         return json({ users });
       }
       if (pathname === '/api/users' && request.method === 'POST') {
-        const body = await bodyOf(request), c = credentials(body), role = body.role;
+        const body = await bodyOf(request), role = body.role;
         if (!USER_ROLES.includes(role)) fail(400, 'Perfil inválido.');
+        const c = credentials(body, { defaultNameToUsername: role === 'user' });
         const id = crypto.randomUUID(), date = now();
         await backupBeforeChange(env);
         try {
@@ -440,7 +474,7 @@ export async function handleApi(request, env) {
         if (!name || name.length > 100) fail(400, 'Informe um nome de até 100 caracteres.');
         const hash = body.password === undefined ? target.password_hash : await passwordHash(credentials({ ...target, password: body.password }).password);
         await backupBeforeChange(env);
-        const statements = [db.prepare('UPDATE users SET role = ?, active = ?, password_hash = ?, name = ? WHERE id = ?').bind(role, active, hash, name, id)];
+        const statements = [db.prepare('UPDATE users SET role = ?, active = ?, password_hash = ?, name = COALESCE(?, name) WHERE id = ?').bind(role, active, hash, body.name === undefined ? null : name, id)];
         if (name !== target.name) statements.push(db.prepare("UPDATE user_data SET payload = json_set(payload, '$.tecnico', ?), revision = revision + 1, updated_at = ? WHERE user_id = ?").bind(name, now(), id));
         if (body.password !== undefined || role !== target.role || active !== target.active) statements.push(db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id));
         await db.batch(statements);
